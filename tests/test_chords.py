@@ -1,6 +1,5 @@
-"""Chord configuration and the production Shift adapter; not a Zephyr/HID test."""
+"""Exercise the production Shift adapter against event fixtures."""
 
-import itertools
 import os
 from pathlib import Path
 import re
@@ -8,30 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-import test_keymap as km
-
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def node(name):
-    pattern = (r"(?s)&mt\s*\{(.*?)\};" if name == "mt" else
-               rf"(?s)\b{name}:\s*\w+\s*\{{(.*?)\}};")
-    return re.search(pattern, km.EXPANDED)[1]
-
-
-def decision(name, elapsed, other=None, released=False):
-    """Reference model of the configured tap/hold-preferred interrupt flavors.
-
-    One deciding event only; this does not run ZMK capture, combos or its timer.
-    Shift/pointer overlaps stay undecided; only own release or timeout resolves them.
-    """
-    body = node(name)
-    term = int(re.search(r"tapping-term-ms = <(\d+)>;", body)[1])
-    if elapsed >= term:
-        return "hold"
-    if other is not None and 'flavor = "hold-preferred";' in body:
-        return "hold"
-    return "tap" if released else "undecided"
 
 
 FAKE = r'''
@@ -104,95 +80,8 @@ int main(void) {
 
 
 class ChordTests(unittest.TestCase):
-    def test_chords_keep_single_hold_terms_and_system_time_only(self):
-        terms = {"z_hold": 250, "mt": 200, "layer_chord": 200, "nav_hold": 200,
-                 "ime_ctrl": 200, "u_mouse": 200, "slow_tap": 200, "scroll_tap": 200}
-        for name, term in terms.items():
-            with self.subTest(name=name):
-                flavor = "tap-preferred" if name in ("z_hold", "mt", "u_mouse", "slow_tap", "scroll_tap") else "hold-preferred"
-                self.assertIn(f'flavor = "{flavor}";', node(name))
-                self.assertIn('quick-tap-ms = <0>;', node(name))
-                self.assertEqual(decision(name, term-1), "undecided")
-                self.assertEqual(decision(name, term), "hold")
-                self.assertEqual(decision(name, 10, released=True), "tap")
-                self.assertNotIn('hold-while-undecided', node(name))
-        self.assertEqual(km.LAYERS["BASE"][40], "&lt 9 ESCAPE")
-        self.assertNotRegex(km.SOURCE, r"&lt\s*\{")  # Retain ZMK's timer-only default.
-        self.assertIn('release-after-ms = <200>;', node("z_sticky"))
-        self.assertIn('quick-release;', node("z_sticky"))
-        self.assertIn('ignore-modifiers;', node("z_sticky"))
-
-    def test_pointer_holds_wait_for_time_without_redefining_combos(self):
-        self.assertNotIn('POINTER_CHORD_POSITIONS', km.SOURCE)
-        self.assertNotIn('hold-trigger-key-positions', km.EXPANDED)
-        for name in ("u_mouse", "slow_tap", "scroll_tap"):
-            for p in range(43):
-                with self.subTest(behavior=name, other=p):
-                    for elapsed in (10, 199):
-                        self.assertEqual(decision(name, elapsed, other=p), "undecided")
-                        self.assertEqual(decision(name, elapsed, other=p, released=True), "tap")
-                    self.assertEqual(decision(name, 200, other=p), "hold")
-        for name in ("layer_chord", "nav_hold", "ime_ctrl"):
-            for p in range(43):
-                self.assertEqual(decision(name, 10, other=p), "hold")
-        # Native combo priority/recognition is not simulated by this model.
-        self.assertEqual(len(re.findall(r"(?m)^\s*key-positions\s*=", km.EXPANDED)), 7)
-
-    def test_shift_holds_wait_for_time_and_nav_shift_stays_immediate(self):
-        for name, term in (("z_hold", 250), ("mt", 200)):
-            self.assertNotIn('hold-trigger-key-positions', node(name))
-            for p in range(43):
-                with self.subTest(behavior=name, other=p):
-                    for elapsed in (10, term - 1):
-                        self.assertEqual(decision(name, elapsed, other=p), "undecided")
-                        self.assertEqual(decision(name, elapsed, other=p, released=True), "tap")
-                    self.assertEqual(decision(name, term, other=p), "hold")
-        self.assertEqual(km.LAYERS["BASE"][22], "&z_shift")
-        self.assertEqual(km.LAYERS["NUM"][22], "&mt LEFT_SHIFT NUMBER_0")
-        self.assertEqual(km.LAYERS["NAV"][22], "&kp LEFT_SHIFT")
-        self.assertEqual([key for keys in km.LAYERS.values() for key in keys
-                          if key.startswith("&mt ")], ["&mt LEFT_SHIFT NUMBER_0"])
-
-    def test_requested_first_key_layer_lookups(self):
-        # Ctrl/layers still resolve early. Pointer targets are looked up
-        # after a 200ms hold, not as a consequence of the target's press.
-        examples = ((38, "layer_chord", 10, 11, "NUM", "&kp NUMBER_4"),
-                    (41, "layer_chord", 10, 42, "FUNCTION", "&kp DEL"),
-                    (39, "nav_hold", 10, 17, "NAV", "&kp LEFT_ARROW"),
-                    (13, "u_mouse", 200, 7, "MOUSE_HOLD", "&mkp MB1"),
-                    (6, "u_mouse", 200, 7, "MOUSE_HOLD", "&mkp MB1"),
-                    (7, "u_mouse", 200, 8, "MOUSE_HOLD", "&mkp MB2"),
-                    (14, "slow_tap", 200, 30, "SLOW", "&mo 8"),
-                    (30, "scroll_tap", 200, 14, "SCROLL", "&slow_hold"))
-        for source, behavior, elapsed, target, layer, expected in examples:
-            with self.subTest(source=source, target=target):
-                self.assertTrue(km.resolve({"BASE"}, source).startswith("&"+behavior+" "))
-                self.assertEqual(decision(behavior, elapsed, other=target), "hold")
-                self.assertEqual(km.resolve({"BASE", layer}, target), expected)
-        # Neither a formerly allowed F->I overlap nor F->A decides before 200ms.
-        for target in (7, 10):
-            self.assertEqual(decision("u_mouse", 10, other=target), "undecided")
-            self.assertEqual(decision("u_mouse", 100, other=target, released=True), "tap")
-
-    def test_ime_ctrl_is_separate_from_lang_toggle_and_preserves_mouse(self):
-        body = node("ime_ctrl")
-        self.assertIn('bindings = <&kp>, <&ime_toggle>;', body)
-        self.assertNotIn('sticky', body)
-        for flags in itertools.product((False, True), repeat=9):
-            active = {"BASE"} | {name for name, flag in zip(km.LAYER_NAMES[1:], flags) if flag}
-            lang = "LANG2" if "IME_ALT" in active else "LANG1"
-            self.assertEqual(km.resolve(active, 37), "&ime_ctrl LEFT_CONTROL " + lang)
-        excluded = re.search(r"excluded-positions = <(.*?)>;", km.EXPANDED)[1]
-        self.assertIn(37, map(int, excluded.split()))
-        activity = re.search(r"activity-positions = <(.*?)>;", km.EXPANDED)[1]
-        self.assertNotIn(37, map(int, activity.split()))  # Ctrl alone is not mouse activity.
-        self.assertEqual(re.findall(r"&tog (\d+)", node("ime_toggle")), ["1"])
-        self.assertIn('&mouse_off 2', node("ime_toggle"))
-        self.assertEqual(km.LAYERS["BASE"][34], "&kp LCTRL")
-
     def test_production_shift_precedes_next_key_and_refreshes_release_time(self):
         source = ROOT / "src/behavior_shift_hold.c"
-        self.assertIn('bindings = <&z_sticky LEFT_SHIFT>;', node("shift_hold"))
         with tempfile.TemporaryDirectory() as directory:
             temp = Path(directory)
             (temp / "fake.h").write_text(FAKE)

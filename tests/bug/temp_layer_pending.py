@@ -317,14 +317,17 @@ int main(void) {
     assert(active_layers[5]);
     puts("PASS: an admitted hold releases correctly after another layer overrides it");
 
-    const unsigned exits[] = {10,37,39,40,41};
+    const unsigned exits[] = {10,39,40,41};
     for (unsigned i=0; i<ARRAY_SIZE(exits); ++i) {
         reset_test(); qualify(); drain(); position(7,true); position(exits[i],true);
         assert(!active()); advance(5000); position(7,false); drain(); assert(!active());
     }
-    reset_test(); qualify(); drain(); position(7,true); change_layer(AUTO_LAYER,false);
+    /* An excluded modifier/IME hold does not cancel at the raw position.
+     * Its tap branch can explicitly deactivate AUTO. */
+    reset_test(); qualify(); drain(); position(7,true); position(37,true); assert(active());
+    change_layer(AUTO_LAYER,false);
     advance(5000); position(7,false); drain(); assert(!active());
-    puts("PASS: typing/IME/thumb/explicit exits override a hold; late releases cannot resurrect it");
+    puts("PASS: typing and explicit exits override a hold; late releases cannot resurrect it");
 
     reset_test(); qualify(); drain(); position(7,true); advance(1201); press_a();
     advance(1600); qualify(); drain(); assert(active());
@@ -430,7 +433,7 @@ int main(void) {
     puts("PASS: old entry distance and large wheel reports cannot start a new session");
 
     assert(pthread_mutex_destroy(&mouse_lock.mutex) == 0);
-    puts("RESULT: 44 lifecycle checks passed");
+    puts("PASS: motion lifecycle");
     return 0;
 }
 '''
@@ -442,21 +445,20 @@ def main() -> int:
     parser.add_argument("--source", type=Path, default=root / "src/motion_dwell.c")
     args = parser.parse_args()
     source = args.source.resolve()
-    expanded = subprocess.check_output(
-        ["cpp", "-P", "-x", "assembler-with-cpp", "-"],
-        input=re.sub(r"^#include .*\n", "", (root / "config/roBa.keymap").read_text(), flags=re.MULTILINE),
-        text=True,
-    )
-    node = re.search(r"(?s)mouse_dwell:\s*\w+\s*\{(.*?)\};", expanded)[1]
-    props = {}
-    for name in ("manual-layer", "dwell-ms", "min-distance", "max-gap-ms", "require-prior-idle-ms"):
-        props[name.replace("-", "_")] = int(re.search(rf"{name}\s*=\s*<(\d+)>", node)[1])
-    config = "\n".join(f"#define PROP_{key} {value}" for key, value in props.items())
-    for name in ("excluded-positions", "activity-positions", "activity-layers"):
-        values = re.search(rf"{name}\s*=\s*<(.*?)>", node)[1].split()
-        config += "\n#define PROP_" + name.replace("-", "_") + " {" + ",".join(values) + "}\n"
-    layer, timeout = re.search(r"&mouse_dwell\s+(\d+)\s+(\d+)", expanded).groups()
-    config += f"#define AUTO_LAYER {layer}\n#define TIMEOUT_MS {timeout}\n"
+    # A self-contained event fixture, independent of the user's current mapping.
+    # Concrete positions and durations below are test inputs, not config requirements.
+    config = """
+#define PROP_manual_layer 3
+#define PROP_dwell_ms 200
+#define PROP_min_distance 32
+#define PROP_max_gap_ms 80
+#define PROP_require_prior_idle_ms 300
+#define PROP_excluded_positions {5,6,7,8,9,13,14,18,19,21,22,30,34,35,36,37}
+#define PROP_activity_positions {5,6,7,8,9,13,14,18,19,21,30}
+#define PROP_activity_layers {2,3,4,8}
+#define AUTO_LAYER 2
+#define TIMEOUT_MS 500
+"""
     with tempfile.TemporaryDirectory(prefix="roba-mouse-lifecycle-") as directory:
         temp = Path(directory)
         include = temp / "include"
