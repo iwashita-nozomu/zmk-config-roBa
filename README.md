@@ -526,33 +526,20 @@ Uの旧 `lt/mo L_MOUSE_HOLD` を新しい `u_mouse/mouse_hold` と混在させ�
 
 ## 検証と描画
 
-既存の構造回帰はPython 3と `cpp` で実行します。継続時間と移動量の境界は同じ入口からCコンパイラ `cc` で
-[本番の判定関数](src/motion_dwell.h)を直接コンパイル・実行します（`CC`で指定可能）。
-同じ入口から [予約・期限の回帰テスト](tests/bug/temp_layer_pending.py) も実行します。
-このテストは本番 `motion_dwell.c` を書き換えずコンパイルし、Zephyrの周辺APIだけを順序制御モデルへ置換します。
-POSIXスレッドの再入可能mutexとUndefinedBehaviorSanitizerに対応するCコンパイラが必要です。
+キー配置の正本は [config/roBa.keymap](config/roBa.keymap) です。
+固定の層番号・キー位置・文言を別テストへ複製せず、正規の
+[ZMK firmware build](.github/workflows/build.yml) と
+[Draw Keymap](.github/workflows/draw.yml) を使います。
+描画には既存の `keymap_drawer.config.yaml` を使用します。
+
+独自C実装の判定・予約取消し・保持解放・Shift転送は、実際の本番Cを
+コンパイルする回帰テストで確認できます。
 
 ```sh
 python3 -m unittest discover -s tests -v
-python3 -m compileall -q tests
 ```
 
-10層×43位置、全512層集合、Z長押しと1打猶予、親指IME専用化、NAV保持・Esc/SYSTEM・Enter/Fn・右下Backspace、LANG送信順、NAV上段の無入力、MとP直下キーの組合せと解放順、MOUSEタイムアウト時の
-参照先、Iクリック・J+K中クリックの層制限、XY/scroll scaler設定、設定操作の右手集約、JISの記号・Shift・Fキーを検査します。
-**キーマップ検査はマクロを展開する静的モデルです。時間判定のCテストも、ZMKヘッダ・実HID・タイマー・ホストの出力・
-物理的な操作感を検証するものではありません。** 実機の速度・スクロール量・連打・解放順は未検証です。
-
-予約・期限・入口のテストでは44項目を確認します。時間と移動量のAND条件、符号付きX/Y、31/32カウント、リセット、有効中の微小更新も検査します。打鍵後の予約取消し、古い期限後の延長に加え、連続クリック、重複保持、J/K認識待ち、縦横スクロール、先行SLOW、明示解除、上位層との区別、解放後499/500msを検査します。
-単独実行は `python3 tests/bug/temp_layer_pending.py` です。実際のZephyrスケジューラやHIDを実行する試験ではありません。
-以前の上流ソース専用の不具合再現はGit履歴に残し、現在のテストは修正後の本番経路を対象とします。
-[test_mouse_hold.py](tests/test_mouse_hold.py)はJ+K入口と中クリックの層分離、U保持中のI/Oクリックを検査します。
-本番の共有保持Cを直接コンパイルし、2つの入口の押す順/離す順、1000回の持ち替え、他層の保持、層ID保持を検査します。
-周辺APIのモデルを用いる試験で、実Zephyrのcombo/hold-tap/HID配送そのものの試験ではありません。
-
-正規firmware buildは [.github/workflows/build.yml](.github/workflows/build.yml)、図は既存の
-[Draw Keymap](.github/workflows/draw.yml)です。keymap/配置JSON/描画設定の入力変更をpushすると、
-同じブランチへ `keymap-drawer/roBa.{yaml,svg}` を生成・コミットします。
-`keymap_drawer.config.yaml` の標準 `raw_binding_map` でJISの記号とShift側、Esc/SYSTEM・NAV保持と共有マウス保持を表示します。
-別名はkeymapと同じプリプロセッサで解決するため、US名の誤ったラベルを表示しません。
-生成物自体は入力トリガーではなく、描画を再帰起動しません。別の生成経路や手編集した図は追加しません。
-成功したSHA、実行結果と検証限界はIssue/PRで追跡できます。
+周辺APIをモデル化したテストであり、実Zephyrのイベント配送、HID、
+タイマーや実機の操作感は別に確認してください。
+再現に必要な実際のcommit、ビルド・操作手順、結果は既存のIssue/PRへ
+まとめて記録します。
